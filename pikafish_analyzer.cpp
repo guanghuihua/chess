@@ -379,12 +379,17 @@ QString PikafishAnalyzer::findEngineExecutable()
 
     const QString root = findProjectRoot();
     const QString applicationDirectory = QCoreApplication::applicationDirPath();
-    const QStringList candidates = {
+    QStringList candidates = {
         QDir(root).filePath("engines/pikafish/pikafish.exe"),
         QDir(root).filePath("third_party/pikafish/pikafish.exe"),
         QDir(applicationDirectory).filePath("engines/pikafish/pikafish.exe"),
         QDir(applicationDirectory).filePath("engines/pikafish.exe")
     };
+#ifdef Q_OS_LINUX
+    candidates << QDir(root).filePath("engines/pikafish/pikafish")
+               << QDir(root).filePath("third_party/pikafish/pikafish")
+               << QDir(applicationDirectory).filePath("engines/pikafish/pikafish");
+#endif
     for (const QString &candidate : candidates) {
         if (QFileInfo::exists(candidate)) {
             return QFileInfo(candidate).absoluteFilePath();

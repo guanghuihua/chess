@@ -1416,9 +1416,16 @@ void MainWindow::configureDeepSeek()
     dialog.setMinimumWidth(500);
 
     auto *layout = new QVBoxLayout(&dialog);
+#ifdef Q_OS_WIN
     auto *description = new QLabel(QString::fromUtf8(
         u8"密钥将保存在 Windows Credential Manager 中，不会写入源码、SQLite 或普通配置文件。"),
         &dialog);
+#else
+    auto *description = new QLabel(QString::fromUtf8(
+        u8"当前系统不支持 Windows Credential Manager；请通过 DEEPSEEK_API_KEY 环境变量提供密钥，"
+        u8"密钥不会写入源码、SQLite 或普通配置文件。"),
+        &dialog);
+#endif
     description->setWordWrap(true);
     layout->addWidget(description);
 

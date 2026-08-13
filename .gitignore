@@ -84,7 +84,18 @@ CMakeLists.txt.user*
 
 # Downloaded Pikafish binaries and temporary release packages
 /engines/pikafish/pikafish.exe
+/engines/pikafish/pikafish
 /engines/pikafish/pikafish.nnue
+/engines/pikafish/pikafish-release.7z
+/engines/pikafish/Windows/
+/engines/pikafish/Linux/
+/engines/pikafish/MacOS/
+/engines/pikafish/Android/
+/engines/pikafish/AUTHORS
+/engines/pikafish/CONTRIBUTING.md
+/engines/pikafish/README.md
+/engines/pikafish/Top\ CPU\ Contributors.txt
+/engines/pikafish/Wiki/
 /third_party/pikafish/
 
 # Local compiler diagnostics and scratch files
