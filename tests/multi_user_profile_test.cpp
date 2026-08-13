@@ -268,5 +268,135 @@ int main(int argc, char *argv[])
     for (int index = 0; index < bobAfterDelete.size(); ++index) {
         if (bobAfterDelete[index].sequenceNumber != bobAfterDelete.size() - index) return 20;
     }
+
+    // —— AI 讲解蒸馏画像（Phase 2）：weakness_tag 重推导 ——
+    const qint64 aiEvidenceGame = database.startGame(alice, &error);
+    if (aiEvidenceGame < 0 || !database.recordMove(aiEvidenceGame, move, &error)
+        || !database.recordAnalysis(aiEvidenceGame, 1, "a3a4", "b2b3",
+                                    150, 0, 150, "mistake", "b2b3", &error)) {
+        return 22;
+    }
+    {
+        QSqlDatabase verify = QSqlDatabase::addDatabase("QSQLITE", "verify-ai-tags");
+        verify.setDatabaseName(QDir(dataDirectory).filePath("xiangqi_training.db"));
+        if (!verify.open()) return 22;
+        auto countSource = [&verify](const QString &source, const QString &tag) {
+            QSqlQuery query(verify);
+            query.prepare("SELECT COUNT(*) FROM diagnosis_tags WHERE source=? AND tag=?");
+            query.addBindValue(source);
+            query.addBindValue(tag);
+            return query.exec() && query.next() ? query.value(0).toInt() : -1;
+        };
+        // 非法标签被拒绝。
+        if (!database.recordCoaching(aiEvidenceGame, 1, "mock-coach",
+                                     "d", "e", "t", "q",
+                                     QStringLiteral("bogus_tag"), QString(), &error)
+            || !database.rebuildPersonalization(alice, &error)
+            || countSource("ai_coach", "bogus_tag") != 0) {
+            return 22;
+        }
+        // 合法标签进画像，且重建幂等。
+        if (!database.recordCoaching(aiEvidenceGame, 1, "mock-coach",
+                                     "d", "e", "t", "q",
+                                     QStringLiteral("missed_threat"),
+                                     QStringLiteral("惩罚线显示被吃子"), &error)
+            || !database.rebuildPersonalization(alice, &error)
+            || countSource("ai_coach", "missed_threat") != 1
+            || !database.rebuildPersonalization(alice, &error)
+            || countSource("ai_coach", "missed_threat") != 1) {
+            return 23;
+        }
+        // 整盘复盘的 focus_dimension 以 ai_review 来源进画像。
+        GameDatabase::GameReview aiReview;
+        aiReview.gameId = aiEvidenceGame;
+        aiReview.model = "mock-reviewer";
+        aiReview.overview = "o"; aiReview.turningPoints = "t";
+        aiReview.strengths = "s"; aiReview.recurringPattern = "r";
+        aiReview.trainingPlan = "p"; aiReview.reflectionQuestion = "q";
+        aiReview.focusDimension = QStringLiteral("missed_threat");
+        aiReview.reviewEvidence = QStringLiteral("本局惩罚线都来自漏看威胁");
+        QVector<GameDatabase::ReviewPlanItem> reviewPlanItems = {
+            {QStringLiteral("复盘任务A"), 3, QStringLiteral("标准A")},
+            {QStringLiteral("复盘任务B"), 2, QStringLiteral("标准B")}
+        };
+        if (database.hasGameReview(aiEvidenceGame)
+            || !database.recordGameReview(aiReview, &error)
+            || !database.recordReviewPlanItems(aiEvidenceGame, reviewPlanItems, &error)
+            || !database.rebuildPersonalization(alice, &error)
+            || countSource("ai_review", "missed_threat") != 1) {
+            return 24;
+        }
+        verify.close();
+    }
+    QSqlDatabase::removeDatabase("verify-ai-tags");
+
+    if (database.generateTrainingPositions(alice, &error) < 0) return 24;
+
+    // —— 训练成绩回流画像（Phase 4）：training_verified 状态 ——
+    const auto freshPositions = database.dueTrainingPositions(alice, 5);
+    if (freshPositions.isEmpty()) return 25;
+    const QString trainedTag = freshPositions.front().diagnosisTag;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (!database.recordTrainingAttempt(freshPositions.front().id,
+                                            freshPositions.front().bestMove,
+                                            true, 1500, 0, &error)) {
+            return 25;
+        }
+    }
+    if (!database.rebuildPersonalization(alice, &error)) return 25;
+    {
+        bool verified = false;
+        const auto dimensions = database.profileDimensions(alice);
+        for (const auto &dimension : dimensions) {
+            if (dimension.dimension == trainedTag
+                && dimension.trainingAttempts >= 3
+                && dimension.trainingAccuracy >= 0.70
+                && dimension.status == QStringLiteral("training_verified")) {
+                verified = true;
+            }
+        }
+        if (!verified) return 26;
+    }
+
+    // —— 计划验收（Phase 4）：10 盘里程碑计划在 15 盘时到期 ——
+    // 注意 trainingGame 被 truncate 重置为 ongoing，实际完成局数需要重新凑足。
+    for (int index = 0; index < 5; ++index) {
+        const qint64 fillerGame = database.startGame(alice, &error);
+        if (fillerGame < 0
+            || !database.finishGame(fillerGame, XiangqiGame::GameResult::RedWins, &error)) {
+            return 27;
+        }
+    }
+    if (!database.rebuildPersonalization(alice, &error)) return 27;
+    {
+        const auto plan = database.currentTrainingPlan(alice);
+        if (plan.id < 0 || plan.throughGames != 10 || plan.evaluation.isEmpty()
+            || !plan.evaluation.startsWith("succeeded:")) {
+            return 28;
+        }
+    }
+
+    // —— 复盘任务合并进新计划（Phase 3）：20 盘里程碑 ——
+    for (int index = 0; index < 5; ++index) {
+        const qint64 fillerGame = database.startGame(alice, &error);
+        if (fillerGame < 0
+            || !database.finishGame(fillerGame, XiangqiGame::GameResult::RedWins, &error)) {
+            return 29;
+        }
+    }
+    if (!database.rebuildPersonalization(alice, &error)) return 29;
+    {
+        const auto plan = database.currentTrainingPlan(alice);
+        bool hasReviewItem = false;
+        for (const auto &item : plan.items) {
+            if (item.diagnosisTag == QStringLiteral("__review__")
+                && item.title.contains(QStringLiteral("复盘任务"))) {
+                hasReviewItem = true;
+            }
+        }
+        if (plan.id < 0 || plan.throughGames != 20 || !hasReviewItem) {
+            return 30;
+        }
+    }
     return 0;
 }

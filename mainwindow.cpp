@@ -771,20 +771,26 @@ void MainWindow::handleCoaching(const DeepSeekCoach::CoachingResult &result)
     if (!database_.recordCoaching(result.gameId, result.ply, result.model,
                                   result.diagnosis, result.evidence,
                                   result.trainingTask, result.reflectionQuestion,
+                                  result.weaknessTag, result.weaknessEvidence,
                                   &error)) {
         coach_status_label_->setText(QString::fromUtf8(u8"保存 AI 建议失败：") + error);
     }
 
+    QString evidenceWithTag = result.evidence;
+    if (!result.weaknessTag.isEmpty()) {
+        evidenceWithTag = QString::fromUtf8(u8"【弱点标签：%1】%2")
+                              .arg(result.weaknessTag, result.evidence);
+    }
     QFrame *card = appendAdviceCard(
         QString::fromUtf8(u8"第 %1 步 · AI 教练").arg(result.ply), result.diagnosis,
         {QString::fromUtf8(u8"关键变化"), QString::fromUtf8(u8"推荐着的目的"),
          QString::fromUtf8(u8"实战判定标准")},
-        {result.evidence, result.trainingTask, result.reflectionQuestion},
+        {evidenceWithTag, result.trainingTask, result.reflectionQuestion},
         QStringLiteral("coach"), result.ply);
     appendCoachFeedbackControls(card, result.gameId, result.ply);
     coach_chat_context_ += QString::fromUtf8(
         u8"\nAI 初步诊断：%1\n关键变化：%2\n推荐着目的：%3\n实战判定标准：%4")
-        .arg(result.diagnosis, result.evidence,
+        .arg(result.diagnosis, evidenceWithTag,
              result.trainingTask, result.reflectionQuestion);
     if (tabs_) tabs_->setCurrentIndex(0);
     refreshStats();
@@ -855,10 +861,24 @@ void MainWindow::handleGameReview(const DeepSeekCoach::GameReviewResult &result)
     review.recurringPattern = result.recurringPattern;
     review.trainingPlan = result.trainingPlan;
     review.reflectionQuestion = result.reflectionQuestion;
+    review.focusDimension = result.focusDimension;
+    review.reviewEvidence = result.reviewEvidence;
     if (!database_.recordGameReview(review, &error)) {
         coach_status_label_->setText(QString::fromUtf8(u8"保存整盘复盘失败：") + error);
         return;
     }
+    QVector<GameDatabase::ReviewPlanItem> planItems;
+    for (const DeepSeekCoach::ReviewPlanItem &item : result.planItems) {
+        GameDatabase::ReviewPlanItem converted;
+        converted.task = item.task;
+        converted.targetCount = item.targetCount;
+        converted.successCriteria = item.successCriteria;
+        planItems.append(converted);
+    }
+    if (!database_.recordReviewPlanItems(result.gameId, planItems, &error)) {
+        coach_status_label_->setText(QString::fromUtf8(u8"保存复盘训练任务失败：") + error);
+    }
+    refreshStats();
 
     if (result.gameId != current_game_id_ || result.userId != active_user_id_) {
         return;
@@ -1508,6 +1528,7 @@ void MainWindow::refreshStats()
         if (status == "isolated") return QString::fromUtf8(u8"偶发现象");
         if (status == "needs_verification") return QString::fromUtf8(u8"待验证问题");
         if (status == "stable_weakness") return QString::fromUtf8(u8"较稳定弱点");
+        if (status == "training_verified") return QString::fromUtf8(u8"训练验证通过");
         return QString::fromUtf8(u8"证据不足");
     };
     auto trendText = [](const QString &trend) {
@@ -1519,17 +1540,23 @@ void MainWindow::refreshStats()
     const auto dimensions = database_.profileDimensions(active_user_id_);
     for (const auto &dimension : dimensions) {
         if (dimension.evidenceCount == 0) continue;
+        const QString trainingCell = dimension.trainingAttempts > 0
+            ? QString::fromUtf8(u8"%1 次 · %2%")
+                  .arg(dimension.trainingAttempts)
+                  .arg(qRound(dimension.trainingAccuracy * 100))
+            : QString::fromUtf8(u8"—");
         dimensionHtml += QString::fromUtf8(
             u8"<tr><td><b>%1</b></td><td>%2</td><td>%3</td><td>%4</td>"
-            u8"<td>%5 条 / %6 盘</td></tr>")
+            u8"<td>%5 条 / %6 盘</td><td>%7</td></tr>")
             .arg(dimension.title.toHtmlEscaped()).arg(dimension.score)
             .arg(dimension.confidence, 0, 'f', 2)
             .arg(statusText(dimension.status) + QString::fromUtf8(u8" · ")
                  + trendText(dimension.trend))
-            .arg(dimension.evidenceCount).arg(dimension.gameCount);
+            .arg(dimension.evidenceCount).arg(dimension.gameCount)
+            .arg(trainingCell);
     }
     if (dimensionHtml.isEmpty()) {
-        dimensionHtml = QString::fromUtf8(u8"<tr><td colspan='5'>证据不足，继续完成有效对局后更新。</td></tr>");
+        dimensionHtml = QString::fromUtf8(u8"<tr><td colspan='6'>证据不足，继续完成有效对局后更新。</td></tr>");
     }
     const auto plan = database_.currentTrainingPlan(active_user_id_);
     QString planHtml = QString::fromUtf8(u8"尚未形成阶段训练计划。");
@@ -1540,10 +1567,17 @@ void MainWindow::refreshStats()
                 .arg(item.title.toHtmlEscaped()).arg(item.completedCount)
                 .arg(item.targetCount).arg(item.reason.toHtmlEscaped());
         }
+        QString evaluation;
+        if (!plan.evaluation.isEmpty()) {
+            const bool succeeded = plan.evaluation.startsWith(QStringLiteral("succeeded:"));
+            evaluation = QString::fromUtf8(u8"<br><b>验证结果：%1</b>%2")
+                .arg(succeeded ? QString::fromUtf8(u8"成功") : QString::fromUtf8(u8"未达标"),
+                     plan.evaluation.section(':', 1).toHtmlEscaped());
+        }
         planHtml = QString::fromUtf8(
-            u8"<b>诊断假设：</b>%1（置信度 %2）<br><b>验证标准：</b>%3<ul>%4</ul>")
+            u8"<b>诊断假设：</b>%1（置信度 %2）<br><b>验证标准：</b>%3%4<ul>%5</ul>")
             .arg(plan.hypothesis.toHtmlEscaped()).arg(plan.confidence, 0, 'f', 2)
-            .arg(plan.successMetric.toHtmlEscaped(), items);
+            .arg(plan.successMetric.toHtmlEscaped(), evaluation, items);
     }
     const QString userName = user_combo_ ? user_combo_->currentText() : QString();
     profile_dashboard_->setProfileData(

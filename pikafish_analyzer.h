@@ -1,10 +1,13 @@
 #ifndef PIKAFISH_ANALYZER_H
 #define PIKAFISH_ANALYZER_H
 
+#include <QList>
+#include <QMap>
 #include <QObject>
 #include <QProcess>
 #include <QQueue>
 #include <QString>
+#include <QStringList>
 
 #include "xiangqi_game.h"
 
@@ -29,6 +32,10 @@ public:
         QString rawPrincipalVariation;
         QString actualPrincipalVariation;
         QString rawActualPrincipalVariation;
+        QStringList alternativeMoves;
+        QList<int> alternativeScores;
+        QStringList alternativeNotations;
+        QStringList alternativeVariations;
         XiangqiGame::Side sideToMove = XiangqiGame::Side::Red;
         QString explanation;
         QString boardBefore;
@@ -61,6 +68,7 @@ public:
     static QString toChinesePrincipalVariation(const std::string &board,
                                                XiangqiGame::Side side,
                                                const QString &uciMoves);
+    static int parseMultipvIndex(const QString &line);
 
 signals:
     void analysisReady(const PikafishAnalyzer::AnalysisResult &result);
@@ -107,6 +115,12 @@ private:
     int best_score_ = 0;
     QString best_move_;
     QString best_pv_;
+    struct MultipvEntry
+    {
+        int score = 0;
+        QString pv;
+    };
+    QMap<int, MultipvEntry> multipv_before_;
 
     void startEngine();
     void handleOutput();

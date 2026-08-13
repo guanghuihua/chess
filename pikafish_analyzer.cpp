@@ -204,6 +204,13 @@ void PikafishAnalyzer::handleLine(const QString &line)
             if (!pv.isEmpty()) {
                 latest_pv_ = pv;
             }
+            if (state_ == State::AnalyzingBefore) {
+                MultipvEntry &entry = multipv_before_[parseMultipvIndex(line)];
+                entry.score = score;
+                if (!pv.isEmpty()) {
+                    entry.pv = pv;
+                }
+            }
         }
         return;
     }
@@ -213,9 +220,10 @@ void PikafishAnalyzer::handleLine(const QString &line)
     }
     const QStringList parts = line.split(' ', Qt::SkipEmptyParts);
     if (state_ == State::AnalyzingBefore) {
-        best_score_ = latest_score_;
+        const MultipvEntry best = multipv_before_.value(1);
+        best_score_ = best.pv.isEmpty() ? latest_score_ : best.score;
         best_move_ = parts.size() >= 2 ? parts[1] : QString();
-        best_pv_ = latest_pv_;
+        best_pv_ = best.pv.isEmpty() ? latest_pv_ : best.pv;
         beginAfterAnalysis();
     } else if (state_ == State::AnalyzingAfter) {
         finishCurrentAnalysis();
@@ -246,6 +254,7 @@ void PikafishAnalyzer::beginPositionAnalysis()
     latest_pv_.clear();
     const QString fen = toFen(current_position_.board.toStdString(),
                               current_position_.sideToMove, 1);
+    sendCommand("setoption name MultiPV value 1");
     sendCommand("position fen " + fen);
     sendCommand("go movetime 900");
     state_ = State::AnalyzingPosition;
@@ -306,7 +315,9 @@ void PikafishAnalyzer::beginBeforeAnalysis()
 {
     latest_score_ = 0;
     latest_pv_.clear();
+    multipv_before_.clear();
     const QString fen = toFen(current_.move.boardBefore, current_.move.side, current_.move.ply);
+    sendCommand("setoption name MultiPV value 3");
     sendCommand("position fen " + fen);
     sendCommand("go movetime 350");
     state_ = State::AnalyzingBefore;
@@ -318,8 +329,9 @@ void PikafishAnalyzer::beginAfterAnalysis()
     latest_score_ = 0;
     latest_pv_.clear();
     const QString fen = toFen(current_.move.boardBefore, current_.move.side, current_.move.ply);
+    sendCommand("setoption name MultiPV value 1");
     sendCommand("position fen " + fen + " moves " + toUciMove(current_.move));
-    sendCommand("go movetime 350");
+    sendCommand("go movetime 900");
     state_ = State::AnalyzingAfter;
 }
 
@@ -350,6 +362,21 @@ void PikafishAnalyzer::finishCurrentAnalysis()
         current_.move.side == XiangqiGame::Side::Red
             ? XiangqiGame::Side::Black : XiangqiGame::Side::Red,
         latest_pv_);
+    for (auto it = multipv_before_.constBegin(); it != multipv_before_.constEnd(); ++it) {
+        if (it.key() <= 1 || it->pv.isEmpty()) {
+            continue;
+        }
+        const QString uciMove = it->pv.section(' ', 0, 0);
+        if (uciMove.isEmpty()) {
+            continue;
+        }
+        result.alternativeMoves.append(uciMove);
+        result.alternativeScores.append(it->score);
+        result.alternativeNotations.append(toChineseNotation(
+            current_.move.boardBefore, current_.move.side, uciMove));
+        result.alternativeVariations.append(toChinesePrincipalVariation(
+            current_.move.boardBefore, current_.move.side, it->pv));
+    }
     result.explanation = explanationFor(result);
     result.boardBefore = QString::fromStdString(current_.move.boardBefore);
     result.thinkingTimeMs = current_.move.thinkingTimeMs;
@@ -620,6 +647,18 @@ int PikafishAnalyzer::calculateScoreLoss(const AnalysisResult &result)
         return 300;
     }
     return std::max(0, result.bestScore - result.actualScore);
+}
+
+int PikafishAnalyzer::parseMultipvIndex(const QString &line)
+{
+    const QStringList parts = line.split(' ', Qt::SkipEmptyParts);
+    const int index = parts.indexOf("multipv");
+    if (index < 0 || index + 1 >= parts.size()) {
+        return 1;
+    }
+    bool ok = false;
+    const int parsed = parts[index + 1].toInt(&ok);
+    return ok && parsed > 0 ? parsed : 1;
 }
 
 bool PikafishAnalyzer::parseScoreAndPv(const QString &line, int *score, QString *pv)

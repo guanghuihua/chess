@@ -3,6 +3,8 @@
 #include "credential_store.h"
 #include "json_object_extractor.h"
 
+#include <algorithm>
+
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -596,6 +598,9 @@ QByteArray DeepSeekCoach::makeRequestBody(const Request &request)
         u8"将军、吃子、交换或弱点，也不得自行计算新变化。"
         u8"若两条引擎变化不足以证明具体战术原因，必须明确写‘现有引擎变化只确认评分恶化，请在棋盘回放中核对具体子力关系’，"
         u8"不得虚构惩罚。"
+        u8"你的解释必须落实到具体的子力后果，且只能使用验证线中已经出现的着法来描述："
+        u8"例如对方用什么子吃了什么子、你失去了什么（丢马、被将军、失去炮架）。"
+        u8"若惩罚线没有显示具体的吃子或将军，必须明确写‘本变化只确认评分恶化’，不得补充未验证的着法。"
         u8"学习者当时思路是对其计算过程的线索：只在证据支持时说明哪里漏算或误判，不得做人格判断。"
         u8"必须输出且只输出一个 JSON 对象，包含四个字符串字段："
         u8"diagnosis：80字以内，只说明两条已验证变化和评分所能确认的差异；"
@@ -603,15 +608,22 @@ QByteArray DeepSeekCoach::makeRequestBody(const Request &request)
         u8"training_task：100字以内，要求学习者在棋盘回放中对比这两条变化，不得补充未验证的棋局事实；"
         u8"reflection_question：60字以内，写成一个可执行的落子前检查标准，不要使用问号。"
         u8"JSON 字段名必须保持 diagnosis、evidence、training_task、reflection_question，不要输出 Markdown。"
+        u8"新增两个可选字符串字段：weakness_tag：从七个固定标签中选最匹配的一个"
+        u8"（missed_mate 漏杀、time_management 时间管理、poor_development 开局出子、"
+        u8"endgame_technique 残局能力、missed_threat 漏看威胁、calculation_depth 计算深度、"
+        u8"candidate_moves 候选着选择），证据不足以判断时输出空字符串；"
+        u8"weakness_evidence：60字以内，引用验证线说明选择该标签的依据。"
         u8"禁止输出 a0-i9、f5-c3 等坐标着法；所有走法必须使用中文棋谱，例如车九进一。");
 
-    const QString userPrompt = QString::fromUtf8(
+    QString userPrompt = QString::fromUtf8(
         u8"请根据以下结构化证据输出 JSON 教练建议：\n"
         u8"步数：%1\n实际走法：%2\n引擎推荐：%3\n"
-        u8"最佳评分：%6\n实际评分：%7\n局面损失：%8\n错误等级：%9\n"
-        u8"思考时间：%10 毫秒\n实战后惩罚线：%11\n推荐着应对线：%12\n"
-        u8"长期统计：累计对局 %13，已分析红方走法 %14，平均损失 %15，严重失误 %16，"
-        u8"主动悔棋 %17 次，其中已确认明显/严重失误 %18 次。")
+        u8"最佳评分：%4\n实际评分：%5\n局面损失：%6\n错误等级：%7\n"
+        u8"思考时间：%8 毫秒\n"
+        u8"实战后惩罚线（深度搜索，含对方具体反击）：%9\n"
+        u8"推荐着应对线：%10\n"
+        u8"长期统计：累计对局 %11，已分析红方走法 %12，平均损失 %13，严重失误 %14，"
+        u8"主动悔棋 %15 次，其中已确认明显/严重失误 %16 次。")
         .arg(analysis.ply)
         .arg(analysis.actualNotation, analysis.bestNotation)
         .arg(analysis.bestScore)
@@ -629,6 +641,24 @@ QByteArray DeepSeekCoach::makeRequestBody(const Request &request)
         .arg(stats.blunders)
         .arg(stats.undoEvents)
         .arg(stats.blunderUndoEvents);
+
+    if (!analysis.alternativeNotations.isEmpty()) {
+        QStringList alternatives;
+        for (int i = 0; i < analysis.alternativeNotations.size(); ++i) {
+            const QString notation = analysis.alternativeNotations.at(i);
+            const int score = i < analysis.alternativeScores.size()
+                                  ? analysis.alternativeScores.at(i) : 0;
+            const QString variation = i < analysis.alternativeVariations.size()
+                                          ? analysis.alternativeVariations.at(i)
+                                          : QString();
+            alternatives.append(QString::fromUtf8(u8"%1. %2 评分 %3，后续变化：%4")
+                                    .arg(i + 1).arg(notation).arg(score).arg(variation));
+        }
+        userPrompt += QString::fromUtf8(
+            u8"\n候选方案（引擎验证，红方视角评分，可用来对比你的选择差在哪里）：\n%1")
+            .arg(alternatives.join('\n'));
+    }
+
     const QString contextualPrompt = userPrompt + QString::fromUtf8(
         u8"\n\n学习者在落子前留下的思路（仅作其意图线索，不能作为棋局事实）：\n%1")
         .arg(request.gameContext.trimmed().isEmpty()
@@ -663,10 +693,18 @@ QByteArray DeepSeekCoach::makeGameReviewRequestBody(
         u8"overview：80字以内，直接给本局最主要结论；turning_points：最多3个非悔棋转折点，另加全部悔棋，"
         u8"每个都写实际着、惩罚和推荐着；"
         u8"strengths：最多2项且必须有步数证据；recurring_pattern：只写有至少2条证据支持的模式，否则写证据不足；"
-        u8"training_plan：恰好2项任务，每项包含训练次数和成功标准；reflection_question：只问一个关键漏算点，30字以内。"
+        u8"training_plan_items：恰好2项任务，每项是一个对象 {\"task\":\"任务描述（含具体做法）\","
+        u8"\"count\":训练次数,\"success_criteria\":\"成功标准\"}；"
+        u8"reflection_question：只问一个关键漏算点，30字以内。"
+        u8"新增两个可选字符串字段：focus_dimension：从七个固定标签中选本局最应训练的维度"
+        u8"（missed_mate 漏杀、time_management 时间管理、poor_development 开局出子、"
+        u8"endgame_technique 残局能力、missed_threat 漏看威胁、calculation_depth 计算深度、"
+        u8"candidate_moves 候选着选择），拿不准输出空字符串；"
+        u8"review_evidence：60字以内，引用本局棋谱说明选择 focus_dimension 的依据。"
         u8"示例 JSON：{\"overview\":\"...\",\"turning_points\":\"...\","
         u8"\"strengths\":\"...\",\"recurring_pattern\":\"...\","
-        u8"\"training_plan\":\"1. ...；2. ...\",\"reflection_question\":\"...\"}"
+        u8"\"training_plan_items\":[{\"task\":\"...\",\"count\":3,\"success_criteria\":\"...\"}],"
+        u8"\"reflection_question\":\"...\",\"focus_dimension\":\"...\",\"review_evidence\":\"...\"}"
         u8"禁止输出 a0-i9、f5-c3 等坐标着法；所有走法必须使用中文棋谱，例如车九进一。");
 
     const QString userPrompt = QString::fromUtf8(
@@ -765,6 +803,10 @@ bool DeepSeekCoach::parseCoachingContent(const QByteArray &body,
     result->evidence = evidence;
     result->trainingTask = trainingTask;
     result->reflectionQuestion = reflectionQuestion;
+    const QString weaknessTag = coaching.value("weakness_tag").toString().trimmed();
+    result->weaknessTag = GameDatabase::isCanonicalWeaknessTag(weaknessTag)
+                              ? weaknessTag : QString();
+    result->weaknessEvidence = coaching.value("weakness_evidence").toString().trimmed();
     return true;
 }
 
@@ -809,8 +851,36 @@ bool DeepSeekCoach::parseGameReviewContent(
     const QString turningPoints = review.value("turning_points").toString().trimmed();
     const QString strengths = review.value("strengths").toString().trimmed();
     const QString recurringPattern = review.value("recurring_pattern").toString().trimmed();
-    const QString trainingPlan = review.value("training_plan").toString().trimmed();
+    QString trainingPlan = review.value("training_plan").toString().trimmed();
     const QString reflectionQuestion = review.value("reflection_question").toString().trimmed();
+
+    const QJsonArray planItemsJson = review.value("training_plan_items").toArray();
+    QStringList planLines;
+    for (const QJsonValue &value : planItemsJson) {
+        const QJsonObject item = value.toObject();
+        const QString task = item.value("task").toString().trimmed();
+        if (task.isEmpty()) {
+            continue;
+        }
+        const int count = std::max(1, item.value("count").toInt(1));
+        const QString criteria = item.value("success_criteria").toString().trimmed();
+        ReviewPlanItem planItem;
+        planItem.task = task;
+        planItem.targetCount = count;
+        planItem.successCriteria = criteria;
+        result->planItems.append(planItem);
+        planLines.append(QString::fromUtf8(u8"%1. %2（%3次，标准：%4）")
+                             .arg(planLines.size() + 1).arg(task).arg(count)
+                             .arg(criteria.isEmpty() ? QString::fromUtf8(u8"见任务描述")
+                                                     : criteria));
+        if (result->planItems.size() >= 2) {
+            break;
+        }
+    }
+    if (!planLines.isEmpty()) {
+        trainingPlan = planLines.join(QStringLiteral("；"));
+    }
+
     if (overview.isEmpty() || turningPoints.isEmpty() || strengths.isEmpty()
         || recurringPattern.isEmpty() || trainingPlan.isEmpty()
         || reflectionQuestion.isEmpty()) {
@@ -827,5 +897,9 @@ bool DeepSeekCoach::parseGameReviewContent(
     result->recurringPattern = recurringPattern;
     result->trainingPlan = trainingPlan;
     result->reflectionQuestion = reflectionQuestion;
+    const QString focusDimension = review.value("focus_dimension").toString().trimmed();
+    result->focusDimension = GameDatabase::isCanonicalWeaknessTag(focusDimension)
+                                 ? focusDimension : QString();
+    result->reviewEvidence = review.value("review_evidence").toString().trimmed();
     return true;
 }

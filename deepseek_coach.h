@@ -26,6 +26,15 @@ public:
         QString evidence;
         QString trainingTask;
         QString reflectionQuestion;
+        QString weaknessTag;
+        QString weaknessEvidence;
+    };
+
+    struct ReviewPlanItem
+    {
+        QString task;
+        int targetCount = 0;
+        QString successCriteria;
     };
 
     struct GameReviewResult
@@ -39,6 +48,9 @@ public:
         QString recurringPattern;
         QString trainingPlan;
         QString reflectionQuestion;
+        QString focusDimension;
+        QString reviewEvidence;
+        QVector<ReviewPlanItem> planItems;
     };
 
     struct ExerciseDraft

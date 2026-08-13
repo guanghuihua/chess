@@ -111,6 +111,8 @@ public:
         int gameCount = 0;
         QString hypothesis;
         QString recommendedTraining;
+        int trainingAttempts = 0;
+        double trainingAccuracy = -1.0;
     };
 
     struct TrainingPlanItem
@@ -134,6 +136,7 @@ public:
         QString status;
         QString successMetric;
         int reviewAfterGames = 5;
+        QString evaluation;
         QString createdAt;
         QVector<TrainingPlanItem> items;
     };
@@ -214,6 +217,13 @@ public:
         QString profileSummary;
     };
 
+    struct ReviewPlanItem
+    {
+        QString task;
+        int targetCount = 0;
+        QString successCriteria;
+    };
+
     struct GameReview
     {
         qint64 gameId = -1;
@@ -224,6 +234,8 @@ public:
         QString recurringPattern;
         QString trainingPlan;
         QString reflectionQuestion;
+        QString focusDimension;
+        QString reviewEvidence;
         QString createdAt;
     };
 
@@ -304,6 +316,8 @@ public:
                         const QString &diagnosis, const QString &evidence,
                         const QString &trainingTask,
                         const QString &reflectionQuestion,
+                        const QString &weaknessTag = QString(),
+                        const QString &weaknessEvidence = QString(),
                         QString *errorMessage = nullptr);
     bool recordCoachFeedback(qint64 userId, qint64 gameId, int ply,
                              const QString &feedback,
@@ -313,6 +327,9 @@ public:
                                 QString *errorMessage = nullptr) const;
     bool recordGameReview(const GameReview &review,
                           QString *errorMessage = nullptr);
+    bool recordReviewPlanItems(qint64 gameId,
+                               const QVector<GameDatabase::ReviewPlanItem> &items,
+                               QString *errorMessage = nullptr);
     bool hasGameReview(qint64 gameId) const;
     GameReview gameReview(qint64 gameId) const;
     int generateTrainingPositions(qint64 userId, QString *errorMessage = nullptr);
@@ -360,6 +377,7 @@ public:
     QVector<ProfileDimension> profileDimensions(qint64 userId) const;
     TrainingPlan currentTrainingPlan(qint64 userId) const;
     QString databasePath() const;
+    static bool isCanonicalWeaknessTag(const QString &tag);
 
 private:
     QSqlDatabase database_;

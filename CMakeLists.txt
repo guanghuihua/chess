@@ -200,6 +200,12 @@ add_executable(coach_request_payload_test
     credential_store.h
     json_object_extractor.cpp
     json_object_extractor.h
+    game_database.cpp
+    game_database.h
+    xiangqi_game.cpp
+    xiangqi_game.h
+    pikafish_analyzer.cpp
+    pikafish_analyzer.h
 )
 target_link_libraries(coach_request_payload_test PRIVATE
     Qt${QT_VERSION_MAJOR}::Core

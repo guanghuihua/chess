@@ -14,6 +14,23 @@ int main(int argc, char *argv[])
     QCoreApplication::setApplicationName("xiangqi-training-smoke-test");
     QStandardPaths::setTestModeEnabled(true);
 
+    // Unit-test UCI multipv parsing before any engine interaction.
+    if (PikafishAnalyzer::parseMultipvIndex(
+            QStringLiteral("info depth 12 multipv 2 score cp 35 pv a3a4")) != 2) {
+        qCritical() << "parseMultipvIndex failed to parse multipv token";
+        return 2;
+    }
+    if (PikafishAnalyzer::parseMultipvIndex(
+            QStringLiteral("info depth 12 score cp 35 pv a3a4")) != 1) {
+        qCritical() << "parseMultipvIndex should default to 1 without multipv token";
+        return 2;
+    }
+    if (PikafishAnalyzer::parseMultipvIndex(
+            QStringLiteral("info depth 12 multipv bogus score cp 35")) != 1) {
+        qCritical() << "parseMultipvIndex should fall back to 1 on malformed token";
+        return 2;
+    }
+
     XiangqiGame game;
     if (!game.move(6, 0, 5, 0, 1234) || game.moveHistory().size() != 1) {
         qCritical() << "Move recording failed";
@@ -67,6 +84,7 @@ int main(int argc, char *argv[])
                 result.gameId, result.ply, "mock-coach",
                 QString::fromUtf8(u8"测试诊断"), QString::fromUtf8(u8"测试依据"),
                 QString::fromUtf8(u8"测试任务"), QString::fromUtf8(u8"测试问题"),
+                QStringLiteral("missed_threat"), QString::fromUtf8(u8"测试弱点依据"),
                 &error)) {
             qCritical() << "Database coaching write failed:" << error;
             application.exit(7);

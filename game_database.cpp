@@ -127,7 +127,9 @@ bool GameDatabase::executeSchema(QString *errorMessage)
         "CREATE TABLE IF NOT EXISTS coaching ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, game_id INTEGER NOT NULL, ply INTEGER NOT NULL, "
         "model TEXT NOT NULL, diagnosis TEXT NOT NULL, evidence TEXT NOT NULL, "
-        "training_task TEXT NOT NULL, reflection_question TEXT NOT NULL, created_at TEXT NOT NULL, "
+        "training_task TEXT NOT NULL, reflection_question TEXT NOT NULL, "
+        "weakness_tag TEXT NOT NULL DEFAULT '', weakness_evidence TEXT NOT NULL DEFAULT '', "
+        "created_at TEXT NOT NULL, "
         "UNIQUE(game_id, ply), FOREIGN KEY(game_id) REFERENCES games(id))",
 
         "CREATE TABLE IF NOT EXISTS game_reviews ("
@@ -135,6 +137,7 @@ bool GameDatabase::executeSchema(QString *errorMessage)
         "model TEXT NOT NULL, overview TEXT NOT NULL, turning_points TEXT NOT NULL, "
         "strengths TEXT NOT NULL, recurring_pattern TEXT NOT NULL, "
         "training_plan TEXT NOT NULL, reflection_question TEXT NOT NULL, "
+        "focus_dimension TEXT NOT NULL DEFAULT '', review_evidence TEXT NOT NULL DEFAULT '', "
         "created_at TEXT NOT NULL, FOREIGN KEY(game_id) REFERENCES games(id))",
 
         "CREATE TABLE IF NOT EXISTS undo_events ("
@@ -188,7 +191,10 @@ bool GameDatabase::executeSchema(QString *errorMessage)
         "through_games INTEGER NOT NULL, dimension TEXT NOT NULL, title TEXT NOT NULL, "
         "score INTEGER NOT NULL, confidence REAL NOT NULL, status TEXT NOT NULL, "
         "trend TEXT NOT NULL, evidence_count INTEGER NOT NULL, game_count INTEGER NOT NULL, "
-        "hypothesis TEXT NOT NULL, recommended_training TEXT NOT NULL, created_at TEXT NOT NULL, "
+        "hypothesis TEXT NOT NULL, recommended_training TEXT NOT NULL, "
+        "training_attempts INTEGER NOT NULL DEFAULT 0, "
+        "training_accuracy REAL NOT NULL DEFAULT -1, "
+        "created_at TEXT NOT NULL, "
         "UNIQUE(user_id, through_games, dimension))",
 
         "CREATE TABLE IF NOT EXISTS training_plans ("
@@ -196,12 +202,14 @@ bool GameDatabase::executeSchema(QString *errorMessage)
         "through_games INTEGER NOT NULL, focus_dimension TEXT NOT NULL, "
         "hypothesis TEXT NOT NULL, confidence REAL NOT NULL, status TEXT NOT NULL, "
         "success_metric TEXT NOT NULL, review_after_games INTEGER NOT NULL, "
+        "evaluation TEXT NOT NULL DEFAULT '', "
         "created_at TEXT NOT NULL, UNIQUE(user_id, through_games))",
 
         "CREATE TABLE IF NOT EXISTS training_plan_items ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGER NOT NULL, "
         "diagnosis_tag TEXT NOT NULL, title TEXT NOT NULL, target_count INTEGER NOT NULL, "
         "completed_count INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL, "
+        "review_game_id INTEGER NOT NULL DEFAULT 0, "
         "FOREIGN KEY(plan_id) REFERENCES training_plans(id))",
 
         "CREATE INDEX IF NOT EXISTS idx_moves_game ON moves(game_id, ply)",
@@ -304,11 +312,34 @@ bool GameDatabase::executeSchema(QString *errorMessage)
         || !ensureColumn("undo_events", "diagnosis", "TEXT NOT NULL DEFAULT ''")
         || !ensureColumn("undo_events", "evidence", "TEXT NOT NULL DEFAULT ''")
         || !ensureColumn("undo_events", "training_task", "TEXT NOT NULL DEFAULT ''")
-        || !ensureColumn("undo_events", "reflection_question", "TEXT NOT NULL DEFAULT ''")) {
+        || !ensureColumn("undo_events", "reflection_question", "TEXT NOT NULL DEFAULT ''")
+        || !ensureColumn("coaching", "weakness_tag", "TEXT NOT NULL DEFAULT ''")
+        || !ensureColumn("coaching", "weakness_evidence", "TEXT NOT NULL DEFAULT ''")
+        || !ensureColumn("game_reviews", "focus_dimension", "TEXT NOT NULL DEFAULT ''")
+        || !ensureColumn("game_reviews", "review_evidence", "TEXT NOT NULL DEFAULT ''")
+        || !ensureColumn("profile_snapshots", "training_attempts",
+                         "INTEGER NOT NULL DEFAULT 0")
+        || !ensureColumn("profile_snapshots", "training_accuracy",
+                         "REAL NOT NULL DEFAULT -1")
+        || !ensureColumn("training_plans", "evaluation", "TEXT NOT NULL DEFAULT ''")
+        || !ensureColumn("training_plan_items", "review_game_id",
+                         "INTEGER NOT NULL DEFAULT 0")) {
         return false;
     }
     if (!ensureColumn("analyses", "raw_principal_variation", "TEXT NOT NULL DEFAULT ''")) {
         return false;
+    }
+    {
+        QSqlQuery reviewItems(database_);
+        if (!reviewItems.exec(
+                "CREATE TABLE IF NOT EXISTS review_plan_items ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, game_id INTEGER NOT NULL, "
+                "seq INTEGER NOT NULL, task TEXT NOT NULL, target_count INTEGER NOT NULL, "
+                "success_criteria TEXT NOT NULL, created_at TEXT NOT NULL, "
+                "UNIQUE(game_id, seq), FOREIGN KEY(game_id) REFERENCES games(id))")) {
+            if (errorMessage) *errorMessage = reviewItems.lastError().text();
+            return false;
+        }
     }
     QSqlQuery index(database_);
     if (!index.exec("CREATE INDEX IF NOT EXISTS idx_games_user ON games(user_id, id)")) {
@@ -322,12 +353,15 @@ bool GameDatabase::recordCoaching(qint64 gameId, int ply, const QString &model,
                                   const QString &diagnosis, const QString &evidence,
                                   const QString &trainingTask,
                                   const QString &reflectionQuestion,
+                                  const QString &weaknessTag,
+                                  const QString &weaknessEvidence,
                                   QString *errorMessage)
 {
     QSqlQuery query(database_);
     query.prepare(
         "INSERT OR REPLACE INTO coaching(game_id, ply, model, diagnosis, evidence, "
-        "training_task, reflection_question, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)");
+        "training_task, reflection_question, weakness_tag, weakness_evidence, "
+        "created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     query.addBindValue(gameId);
     query.addBindValue(ply);
     query.addBindValue(model);
@@ -335,12 +369,47 @@ bool GameDatabase::recordCoaching(qint64 gameId, int ply, const QString &model,
     query.addBindValue(evidence);
     query.addBindValue(trainingTask);
     query.addBindValue(reflectionQuestion);
+    query.addBindValue(weaknessTag);
+    query.addBindValue(weaknessEvidence);
     query.addBindValue(QDateTime::currentDateTime().toString(Qt::ISODateWithMs));
     if (!query.exec()) {
         if (errorMessage) {
             *errorMessage = query.lastError().text();
         }
         return false;
+    }
+    return true;
+}
+
+bool GameDatabase::recordReviewPlanItems(
+    qint64 gameId, const QVector<GameDatabase::ReviewPlanItem> &items,
+    QString *errorMessage)
+{
+    if (gameId < 0 || items.isEmpty()) {
+        return true;
+    }
+    const QString now = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
+    for (int i = 0; i < items.size() && i < 2; ++i) {
+        const ReviewPlanItem &item = items.at(i);
+        if (item.task.trimmed().isEmpty()) {
+            continue;
+        }
+        QSqlQuery query(database_);
+        query.prepare(
+            "INSERT OR REPLACE INTO review_plan_items(game_id, seq, task, "
+            "target_count, success_criteria, created_at) VALUES(?, ?, ?, ?, ?, ?)");
+        query.addBindValue(gameId);
+        query.addBindValue(i + 1);
+        query.addBindValue(item.task.trimmed());
+        query.addBindValue(std::max(1, item.targetCount));
+        query.addBindValue(item.successCriteria.trimmed());
+        query.addBindValue(now);
+        if (!query.exec()) {
+            if (errorMessage) {
+                *errorMessage = query.lastError().text();
+            }
+            return false;
+        }
     }
     return true;
 }
@@ -633,8 +702,9 @@ bool GameDatabase::recordGameReview(const GameReview &review,
     QSqlQuery query(database_);
     query.prepare(
         "INSERT OR REPLACE INTO game_reviews(game_id, model, overview, turning_points, "
-        "strengths, recurring_pattern, training_plan, reflection_question, created_at) "
-        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        "strengths, recurring_pattern, training_plan, reflection_question, "
+        "focus_dimension, review_evidence, created_at) "
+        "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     query.addBindValue(review.gameId);
     query.addBindValue(review.model);
     query.addBindValue(review.overview);
@@ -643,6 +713,8 @@ bool GameDatabase::recordGameReview(const GameReview &review,
     query.addBindValue(review.recurringPattern);
     query.addBindValue(review.trainingPlan);
     query.addBindValue(review.reflectionQuestion);
+    query.addBindValue(review.focusDimension);
+    query.addBindValue(review.reviewEvidence);
     query.addBindValue(review.createdAt.isEmpty()
                            ? QDateTime::currentDateTime().toString(Qt::ISODateWithMs)
                            : review.createdAt);
@@ -2125,6 +2197,42 @@ bool GameDatabase::rebuildPersonalization(qint64 userId, QString *errorMessage)
     undoTags.addBindValue(userId);
     if (!undoTags.exec()) return fail(undoTags);
 
+    // AI 教练标注的弱点重新推导进画像（低置信度补充证据，本地规则保持权威）。
+    QSqlQuery clearAi(database_);
+    clearAi.prepare("DELETE FROM diagnosis_tags WHERE user_id=? "
+                    "AND source IN ('ai_coach','ai_review')");
+    clearAi.addBindValue(userId);
+    if (!clearAi.exec()) return fail(clearAi);
+
+    QSqlQuery aiCoachTags(database_);
+    aiCoachTags.prepare(
+        "INSERT OR IGNORE INTO diagnosis_tags(user_id,game_id,ply,tag,source,confidence,"
+        "evidence,created_at) "
+        "SELECT g.user_id,c.game_id,c.ply,c.weakness_tag,'ai_coach',0.60,"
+        "COALESCE(NULLIF(c.weakness_evidence,''),'AI 教练根据引擎变化标注'),? "
+        "FROM coaching c JOIN games g ON g.id=c.game_id "
+        "JOIN analyses a ON a.game_id=c.game_id AND a.ply=c.ply "
+        "WHERE g.user_id=? AND a.score_loss>30 AND c.weakness_tag IN "
+        "('missed_mate','time_management','poor_development','endgame_technique',"
+        "'missed_threat','calculation_depth','candidate_moves')");
+    aiCoachTags.addBindValue(now);
+    aiCoachTags.addBindValue(userId);
+    if (!aiCoachTags.exec()) return fail(aiCoachTags);
+
+    QSqlQuery aiReviewTags(database_);
+    aiReviewTags.prepare(
+        "INSERT OR IGNORE INTO diagnosis_tags(user_id,game_id,ply,tag,source,confidence,"
+        "evidence,created_at) "
+        "SELECT g.user_id,r.game_id,0,r.focus_dimension,'ai_review',0.55,"
+        "COALESCE(NULLIF(r.review_evidence,''),'整盘复盘教练标注本局最应训练的维度'),? "
+        "FROM game_reviews r JOIN games g ON g.id=r.game_id "
+        "WHERE g.user_id=? AND r.focus_dimension IN "
+        "('missed_mate','time_management','poor_development','endgame_technique',"
+        "'missed_threat','calculation_depth','candidate_moves')");
+    aiReviewTags.addBindValue(now);
+    aiReviewTags.addBindValue(userId);
+    if (!aiReviewTags.exec()) return fail(aiReviewTags);
+
     QSqlQuery updatePositions(database_);
     updatePositions.prepare(
         "UPDATE training_positions SET diagnosis_tag=COALESCE((SELECT dt.tag "
@@ -2209,11 +2317,31 @@ bool GameDatabase::rebuildPersonalization(qint64 userId, QString *errorMessage)
         if (previous > 0 && recent + 1 < previous) trend = "improving";
         else if (recent > previous + 1) trend = "worsening";
 
+        // 专项训练成绩回流：同标签题目的独立正确率。
+        QSqlQuery trainingStats(database_);
+        trainingStats.prepare(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN a.correct=1 AND a.hint_count=0 "
+            "THEN 1 ELSE 0 END),0) FROM training_attempts a "
+            "JOIN training_positions p ON p.id=a.training_position_id "
+            "WHERE p.diagnosis_tag=? AND p.source_game_id IN "
+            "(SELECT id FROM games WHERE user_id=?)");
+        trainingStats.addBindValue(it.key());
+        trainingStats.addBindValue(userId);
+        if (!trainingStats.exec() || !trainingStats.next()) return fail(trainingStats);
+        const int trainingAttempts = trainingStats.value(0).toInt();
+        const int trainingCorrect = trainingStats.value(1).toInt();
+        const double trainingAccuracy = trainingAttempts > 0
+            ? static_cast<double>(trainingCorrect) / trainingAttempts : -1.0;
+        if (trainingAttempts >= 3 && trainingAccuracy >= 0.70) {
+            status = "training_verified";
+        }
+
         QSqlQuery snapshot(database_);
         snapshot.prepare(
             "INSERT INTO profile_snapshots(user_id,through_games,dimension,title,score,"
             "confidence,status,trend,evidence_count,game_count,hypothesis,"
-            "recommended_training,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+            "recommended_training,training_attempts,training_accuracy,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
         snapshot.addBindValue(userId);
         snapshot.addBindValue(completedGames);
         snapshot.addBindValue(it.key());
@@ -2226,6 +2354,8 @@ bool GameDatabase::rebuildPersonalization(qint64 userId, QString *errorMessage)
         snapshot.addBindValue(gameCount);
         snapshot.addBindValue(it.value()[1]);
         snapshot.addBindValue(it.value()[2]);
+        snapshot.addBindValue(trainingAttempts);
+        snapshot.addBindValue(trainingAccuracy);
         snapshot.addBindValue(now);
         if (!snapshot.exec()) return fail(snapshot);
     }
@@ -2297,6 +2427,111 @@ bool GameDatabase::rebuildPersonalization(qint64 userId, QString *errorMessage)
             itemInsert.addBindValue(item[3]);
             if (!itemInsert.exec()) return fail(itemInsert);
         }
+
+        // 整盘复盘的结构化训练任务合并进当前计划（可执行、可计数）。
+        QSqlQuery reviewItems(database_);
+        reviewItems.prepare(
+            "SELECT rpi.game_id,rpi.seq,rpi.task,rpi.target_count,rpi.success_criteria "
+            "FROM review_plan_items rpi JOIN games g ON g.id=rpi.game_id "
+            "WHERE g.user_id=? "
+            "AND NOT EXISTS (SELECT 1 FROM training_plan_items tpi "
+            "WHERE tpi.plan_id=? AND tpi.review_game_id=rpi.game_id "
+            "AND tpi.diagnosis_tag='__review__') "
+            "ORDER BY rpi.id LIMIT 6");
+        reviewItems.addBindValue(userId);
+        reviewItems.addBindValue(planId);
+        if (!reviewItems.exec()) return fail(reviewItems);
+        while (reviewItems.next()) {
+            QSqlQuery reviewInsert(database_);
+            reviewInsert.prepare(
+                "INSERT INTO training_plan_items(plan_id,diagnosis_tag,title,target_count,"
+                "reason,review_game_id) VALUES(?,?,?,?,?,?)");
+            reviewInsert.addBindValue(planId);
+            reviewInsert.addBindValue(QStringLiteral("__review__"));
+            reviewInsert.addBindValue(
+                QString::fromUtf8(u8"复盘任务：%1").arg(reviewItems.value(2).toString()));
+            reviewInsert.addBindValue(reviewItems.value(3).toInt());
+            reviewInsert.addBindValue(reviewItems.value(4).toString());
+            reviewInsert.addBindValue(reviewItems.value(0).toLongLong());
+            if (!reviewInsert.exec()) return fail(reviewInsert);
+        }
+        }
+    }
+
+    // 计划生命周期验收：所有到期未验收计划，逐一比较焦点维度证据与训练正确率。
+    {
+        QSqlQuery pendingPlan(database_);
+        pendingPlan.prepare(
+            "SELECT id,through_games,focus_dimension,review_after_games "
+            "FROM training_plans WHERE user_id=? AND evaluation='' "
+            "AND through_games + review_after_games <= ? "
+            "ORDER BY through_games ASC,id ASC");
+        pendingPlan.addBindValue(userId);
+        pendingPlan.addBindValue(completedGames);
+        if (!pendingPlan.exec()) return fail(pendingPlan);
+        while (pendingPlan.next()) {
+            const qint64 planId = pendingPlan.value(0).toLongLong();
+            const int throughGames = pendingPlan.value(1).toInt();
+            const QString focus = pendingPlan.value(2).toString();
+
+            QSqlQuery baseline(database_);
+            baseline.prepare(
+                "SELECT evidence_count FROM profile_snapshots "
+                "WHERE user_id=? AND through_games=? AND dimension=?");
+            baseline.addBindValue(userId);
+            baseline.addBindValue(throughGames);
+            baseline.addBindValue(focus);
+            const int baselineEvidence =
+                baseline.exec() && baseline.next() ? baseline.value(0).toInt() : 0;
+
+            QSqlQuery current(database_);
+            current.prepare(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN game_id IN "
+                "(SELECT id FROM games WHERE user_id=? ORDER BY id DESC LIMIT 5) "
+                "THEN 1 ELSE 0 END),0) FROM diagnosis_tags WHERE user_id=? AND tag=?");
+            current.addBindValue(userId);
+            current.addBindValue(userId);
+            current.addBindValue(focus);
+            if (!current.exec() || !current.next()) return fail(current);
+            const int currentRecent = current.value(1).toInt();
+
+            int trainingAttempts = 0;
+            double trainingAccuracy = -1.0;
+            QSqlQuery training(database_);
+            training.prepare(
+                "SELECT training_attempts,training_accuracy FROM profile_snapshots "
+                "WHERE user_id=? AND through_games=? AND dimension=?");
+            training.addBindValue(userId);
+            training.addBindValue(completedGames);
+            training.addBindValue(focus);
+            if (!training.exec()) return fail(training);
+            if (training.next()) {
+                trainingAttempts = training.value(0).toInt();
+                trainingAccuracy = training.value(1).toDouble();
+            }
+
+            const bool trainingPassed =
+                trainingAttempts >= 3 && trainingAccuracy >= 0.70;
+            const bool evidenceReduced =
+                baselineEvidence > 0 && currentRecent * 7 <= baselineEvidence * 10;
+            const QString verdict = trainingPassed || evidenceReduced
+                ? QStringLiteral("succeeded:") : QStringLiteral("failed:");
+            QString summary;
+            if (trainingAttempts > 0) {
+                summary = QString::fromUtf8(
+                    u8"专项训练 %1 次正确率 %2%，近期同类证据 %3 条（基线 %4）")
+                    .arg(trainingAttempts)
+                    .arg(qRound(trainingAccuracy * 100))
+                    .arg(currentRecent).arg(baselineEvidence);
+            } else {
+                summary = QString::fromUtf8(u8"近期同类证据 %1 条（基线 %2），尚未进行专项训练")
+                    .arg(currentRecent).arg(baselineEvidence);
+            }
+            QSqlQuery evaluate(database_);
+            evaluate.prepare("UPDATE training_plans SET evaluation=? WHERE id=?");
+            evaluate.addBindValue(verdict + summary);
+            evaluate.addBindValue(planId);
+            if (!evaluate.exec()) return fail(evaluate);
         }
     }
 
@@ -2314,18 +2549,28 @@ QVector<GameDatabase::ProfileDimension> GameDatabase::profileDimensions(qint64 u
     QSqlQuery query(database_);
     query.prepare(
         "SELECT dimension,title,score,confidence,status,trend,evidence_count,game_count,"
-        "hypothesis,recommended_training FROM profile_snapshots WHERE user_id=? "
+        "hypothesis,recommended_training,training_attempts,training_accuracy "
+        "FROM profile_snapshots WHERE user_id=? "
         "AND through_games=(SELECT MAX(through_games) FROM profile_snapshots WHERE user_id=?) "
         "ORDER BY CASE WHEN evidence_count=0 THEN 1 ELSE 0 END, score ASC");
     query.addBindValue(userId);
     query.addBindValue(userId);
     if (!query.exec()) return dimensions;
     while (query.next()) {
-        dimensions.push_back(ProfileDimension{
-            query.value(0).toString(), query.value(1).toString(), query.value(2).toInt(),
-            query.value(3).toDouble(), query.value(4).toString(), query.value(5).toString(),
-            query.value(6).toInt(), query.value(7).toInt(), query.value(8).toString(),
-            query.value(9).toString()});
+        ProfileDimension dimension;
+        dimension.dimension = query.value(0).toString();
+        dimension.title = query.value(1).toString();
+        dimension.score = query.value(2).toInt();
+        dimension.confidence = query.value(3).toDouble();
+        dimension.status = query.value(4).toString();
+        dimension.trend = query.value(5).toString();
+        dimension.evidenceCount = query.value(6).toInt();
+        dimension.gameCount = query.value(7).toInt();
+        dimension.hypothesis = query.value(8).toString();
+        dimension.recommendedTraining = query.value(9).toString();
+        dimension.trainingAttempts = query.value(10).toInt();
+        dimension.trainingAccuracy = query.value(11).toDouble();
+        dimensions.push_back(dimension);
     }
     return dimensions;
 }
@@ -2336,7 +2581,7 @@ GameDatabase::TrainingPlan GameDatabase::currentTrainingPlan(qint64 userId) cons
     QSqlQuery plan(database_);
     plan.prepare(
         "SELECT id,user_id,through_games,focus_dimension,hypothesis,confidence,status,"
-        "success_metric,review_after_games,created_at FROM training_plans "
+        "success_metric,review_after_games,evaluation,created_at FROM training_plans "
         "WHERE user_id=? ORDER BY through_games DESC,id DESC LIMIT 1");
     plan.addBindValue(userId);
     if (!plan.exec() || !plan.next()) return result;
@@ -2349,7 +2594,8 @@ GameDatabase::TrainingPlan GameDatabase::currentTrainingPlan(qint64 userId) cons
     result.status = plan.value(6).toString();
     result.successMetric = plan.value(7).toString();
     result.reviewAfterGames = plan.value(8).toInt();
-    result.createdAt = plan.value(9).toString();
+    result.evaluation = plan.value(9).toString();
+    result.createdAt = plan.value(10).toString();
 
     QSqlQuery items(database_);
     items.prepare(
@@ -2361,6 +2607,10 @@ GameDatabase::TrainingPlan GameDatabase::currentTrainingPlan(qint64 userId) cons
         "(SELECT COUNT(*) FROM training_attempts a JOIN training_positions p "
         "ON p.id=a.training_position_id WHERE p.source_game_id IN "
         "(SELECT id FROM games WHERE user_id=?) AND a.attempted_at>=? "
+        "AND a.correct=1 AND a.hint_count=0) "
+        "WHEN i.diagnosis_tag='__review__' THEN "
+        "(SELECT COUNT(*) FROM training_attempts a JOIN training_positions p "
+        "ON p.id=a.training_position_id WHERE p.source_game_id=i.review_game_id "
         "AND a.correct=1 AND a.hint_count=0) ELSE "
         "(SELECT COUNT(*) FROM training_attempts a JOIN training_positions p "
         "ON p.id=a.training_position_id WHERE p.diagnosis_tag=i.diagnosis_tag "
@@ -2480,4 +2730,18 @@ QString GameDatabase::pieceCode(const std::optional<XiangqiGame::Piece> &piece)
 QString GameDatabase::pieceCode(const XiangqiGame::Piece &piece)
 {
     return pieceCode(std::optional<XiangqiGame::Piece>(piece));
+}
+
+bool GameDatabase::isCanonicalWeaknessTag(const QString &tag)
+{
+    static const QStringList canonical = {
+        QStringLiteral("missed_mate"),
+        QStringLiteral("time_management"),
+        QStringLiteral("poor_development"),
+        QStringLiteral("endgame_technique"),
+        QStringLiteral("missed_threat"),
+        QStringLiteral("calculation_depth"),
+        QStringLiteral("candidate_moves"),
+    };
+    return canonical.contains(tag);
 }
