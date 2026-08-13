@@ -168,6 +168,11 @@ XiangqiGame::Side XiangqiGame::sideToMove() const
     return side_to_move_;
 }
 
+bool XiangqiGame::isSideToMoveInCheck() const
+{
+    return isInCheck(side_to_move_, board_);
+}
+
 XiangqiGame::GameResult XiangqiGame::result() const
 {
     return result_;

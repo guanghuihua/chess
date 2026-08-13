@@ -30,6 +30,12 @@ int main(int argc, char *argv[])
     analysis.alternativeNotations = {QString::fromUtf8(u8"炮二平五备选"), QString::fromUtf8(u8"马八进七")};
     analysis.alternativeVariations = {QString::fromUtf8(u8"炮二平五备选 马８进７"),
                                       QString::fromUtf8(u8"马八进七 车１平２")};
+    analysis.evalBeforeText = QString::fromUtf8(u8"红方稍优");
+    analysis.evalAfterText = QString::fromUtf8(u8"黑方稍优");
+    analysis.turningPointText = QString::fromUtf8(u8"【转折】这一步让局面从红方稍优变为黑方稍优");
+    analysis.captureText = QString::fromUtf8(u8"本步吃掉了对方一个棋子");
+    analysis.checkText = QString::fromUtf8(u8"本步将军，对方正被将军");
+    analysis.materialText = QString::fromUtf8(u8"子力对比：双方持平");
 
     GameDatabase::TrainingStats stats;
     DeepSeekCoach::Request request{analysis, stats, QStringLiteral("我只看到一步将军")};
@@ -62,10 +68,24 @@ int main(int argc, char *argv[])
         return 7;
     }
     if (!user.contains(QString::fromUtf8(u8"思考时间：1500 毫秒"))
-        || !user.contains(QString::fromUtf8(u8"局面损失：115"))
-        || !user.contains(QString::fromUtf8(u8"最佳评分：35"))
         || !user.contains(QString::fromUtf8(u8"实战后惩罚线（深度搜索"))) {
         return 8;
+    }
+    // 定性化：提示词不再出现具体评分数字
+    if (user.contains(QString::fromUtf8(u8"最佳评分：35"))
+        || user.contains(QString::fromUtf8(u8"局面损失：115"))
+        || user.contains(QString::fromUtf8(u8"实际评分：-80"))) {
+        return 9;
+    }
+    if (!user.contains(QString::fromUtf8(u8"落子前局面评价：红方稍优"))
+        || !user.contains(QString::fromUtf8(u8"实战后局面评价：黑方稍优"))
+        || !user.contains(QString::fromUtf8(u8"本步事实（引擎已验证）"))
+        || !user.contains(QString::fromUtf8(u8"【转折】"))
+        || !user.contains(QString::fromUtf8(u8"子力对比：双方持平"))) {
+        return 10;
+    }
+    if (!system.contains(QString::fromUtf8(u8"输出中禁止引用或改写任何评分数字"))) {
+        return 11;
     }
     return 0;
 }

@@ -601,6 +601,8 @@ QByteArray DeepSeekCoach::makeRequestBody(const Request &request)
         u8"你的解释必须落实到具体的子力后果，且只能使用验证线中已经出现的着法来描述："
         u8"例如对方用什么子吃了什么子、你失去了什么（丢马、被将军、失去炮架）。"
         u8"若惩罚线没有显示具体的吃子或将军，必须明确写‘本变化只确认评分恶化’，不得补充未验证的着法。"
+        u8"输出中禁止引用或改写任何评分数字；描述局面优劣只能使用输入中的定性词语"
+        u8"（均势、稍优、明显优势、大优、胜势等）。"
         u8"学习者当时思路是对其计算过程的线索：只在证据支持时说明哪里漏算或误判，不得做人格判断。"
         u8"必须输出且只输出一个 JSON 对象，包含四个字符串字段："
         u8"diagnosis：80字以内，只说明两条已验证变化和评分所能确认的差异；"
@@ -618,17 +620,15 @@ QByteArray DeepSeekCoach::makeRequestBody(const Request &request)
     QString userPrompt = QString::fromUtf8(
         u8"请根据以下结构化证据输出 JSON 教练建议：\n"
         u8"步数：%1\n实际走法：%2\n引擎推荐：%3\n"
-        u8"最佳评分：%4\n实际评分：%5\n局面损失：%6\n错误等级：%7\n"
-        u8"思考时间：%8 毫秒\n"
-        u8"实战后惩罚线（深度搜索，含对方具体反击）：%9\n"
-        u8"推荐着应对线：%10\n"
-        u8"长期统计：累计对局 %11，已分析红方走法 %12，平均损失 %13，严重失误 %14，"
-        u8"主动悔棋 %15 次，其中已确认明显/严重失误 %16 次。")
+        u8"落子前局面评价：%4\n实战后局面评价：%5\n错误等级：%6\n"
+        u8"思考时间：%7 毫秒\n"
+        u8"实战后惩罚线（深度搜索，含对方具体反击）：%8\n"
+        u8"推荐着应对线：%9\n"
+        u8"长期统计：累计对局 %10，已分析红方走法 %11，平均损失 %12，严重失误 %13，"
+        u8"主动悔棋 %14 次，其中已确认明显/严重失误 %15 次。")
         .arg(analysis.ply)
         .arg(analysis.actualNotation, analysis.bestNotation)
-        .arg(analysis.bestScore)
-        .arg(analysis.actualScore)
-        .arg(analysis.scoreLoss)
+        .arg(analysis.evalBeforeText, analysis.evalAfterText)
         .arg(analysis.category)
         .arg(analysis.thinkingTimeMs)
         .arg(analysis.actualPrincipalVariation.isEmpty()
@@ -651,12 +651,24 @@ QByteArray DeepSeekCoach::makeRequestBody(const Request &request)
             const QString variation = i < analysis.alternativeVariations.size()
                                           ? analysis.alternativeVariations.at(i)
                                           : QString();
-            alternatives.append(QString::fromUtf8(u8"%1. %2 评分 %3，后续变化：%4")
-                                    .arg(i + 1).arg(notation).arg(score).arg(variation));
+            alternatives.append(QString::fromUtf8(u8"%1. %2（%3，后续变化：%4）")
+                                    .arg(i + 1).arg(notation)
+                                    .arg(PikafishAnalyzer::describeScore(score))
+                                    .arg(variation));
         }
         userPrompt += QString::fromUtf8(
-            u8"\n候选方案（引擎验证，红方视角评分，可用来对比你的选择差在哪里）：\n%1")
+            u8"\n候选方案（引擎验证，可用来对比你的选择差在哪里）：\n%1")
             .arg(alternatives.join('\n'));
+    }
+
+    QStringList facts;
+    if (!analysis.captureText.isEmpty()) facts.append(analysis.captureText);
+    if (!analysis.checkText.isEmpty()) facts.append(analysis.checkText);
+    if (!analysis.materialText.isEmpty()) facts.append(analysis.materialText);
+    if (!analysis.turningPointText.isEmpty()) facts.append(analysis.turningPointText);
+    if (!facts.isEmpty()) {
+        userPrompt += QString::fromUtf8(u8"\n本步事实（引擎已验证）：%1")
+                          .arg(facts.join(QString::fromUtf8(u8"；")));
     }
 
     const QString contextualPrompt = userPrompt + QString::fromUtf8(
@@ -693,6 +705,8 @@ QByteArray DeepSeekCoach::makeGameReviewRequestBody(
         u8"overview：80字以内，直接给本局最主要结论；turning_points：最多3个非悔棋转折点，另加全部悔棋，"
         u8"每个都写实际着、惩罚和推荐着；"
         u8"strengths：最多2项且必须有步数证据；recurring_pattern：只写有至少2条证据支持的模式，否则写证据不足；"
+        u8"输出中禁止引用或改写任何评分数字；描述局面优劣只能使用定性词语"
+        u8"（均势、稍优、明显优势、大优、胜势等）。"
         u8"training_plan_items：恰好2项任务，每项是一个对象 {\"task\":\"任务描述（含具体做法）\","
         u8"\"count\":训练次数,\"success_criteria\":\"成功标准\"}；"
         u8"reflection_question：只问一个关键漏算点，30字以内。"

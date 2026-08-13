@@ -377,6 +377,53 @@ void PikafishAnalyzer::finishCurrentAnalysis()
         result.alternativeVariations.append(toChinesePrincipalVariation(
             current_.move.boardBefore, current_.move.side, it->pv));
     }
+
+    // 教练事实：定性局面评价、转折点、吃子、将军、子力对比（全部可验证）。
+    result.evalBeforeText = describeScore(result.bestScore);
+    result.evalAfterText = describeScore(result.actualScore);
+    if (result.scoreLoss >= 60) {
+        result.turningPointText = QString::fromUtf8(
+            u8"【转折】这一步让局面从%1变为%2，是本局重要的得分起伏。")
+            .arg(result.evalBeforeText, result.evalAfterText);
+    }
+    if (current_.move.capturedPiece.has_value()) {
+        result.captureText = QString::fromUtf8(u8"本步吃掉了对方一个棋子");
+    }
+    {
+        XiangqiGame afterGame;
+        const XiangqiGame::Side opponent =
+            current_.move.side == XiangqiGame::Side::Red
+                ? XiangqiGame::Side::Black : XiangqiGame::Side::Red;
+        if (afterGame.loadPosition(current_.move.boardAfter, opponent)
+            && afterGame.isSideToMoveInCheck()) {
+            result.checkText = QString::fromUtf8(u8"本步将军，对方正被将军");
+        }
+    }
+    {
+        // 内部棋盘编码：R 车 H 马 E 象 A 仕 K 帅 C 炮 S 兵（红大写、黑小写）。
+        int redValue = 0;
+        int blackValue = 0;
+        const auto addValue = [&redValue, &blackValue](char c, int value) {
+            if (c >= 'A' && c <= 'Z') redValue += value;
+            else if (c >= 'a' && c <= 'z') blackValue += value;
+        };
+        for (char c : current_.move.boardAfter) {
+            switch (c) {
+            case 'R': case 'r': addValue(c, 9); break;
+            case 'H': case 'h': addValue(c, 4); break;
+            case 'E': case 'e': case 'A': case 'a': addValue(c, 2); break;
+            case 'K': case 'k': addValue(c, 10); break;
+            case 'C': case 'c': addValue(c, 4); break;
+            case 'S': case 's': addValue(c, 1); break;
+            default: break;
+            }
+        }
+        result.materialText = redValue == blackValue
+            ? QString::fromUtf8(u8"子力对比：双方持平")
+            : QString::fromUtf8(u8"子力对比：%1方多子")
+                  .arg(redValue > blackValue ? QString::fromUtf8(u8"红")
+                                             : QString::fromUtf8(u8"黑"));
+    }
     result.explanation = explanationFor(result);
     result.boardBefore = QString::fromStdString(current_.move.boardBefore);
     result.thinkingTimeMs = current_.move.thinkingTimeMs;
@@ -659,6 +706,22 @@ int PikafishAnalyzer::parseMultipvIndex(const QString &line)
     bool ok = false;
     const int parsed = parts[index + 1].toInt(&ok);
     return ok && parsed > 0 ? parsed : 1;
+}
+
+QString PikafishAnalyzer::describeScore(int score)
+{
+    if (score > 90000) return QString::fromUtf8(u8"红方有杀势");
+    if (score < -90000) return QString::fromUtf8(u8"黑方有杀势");
+    const int magnitude = std::abs(score);
+    if (magnitude < 30) return QString::fromUtf8(u8"均势");
+    if (magnitude < 100) return score > 0 ? QString::fromUtf8(u8"红方稍优")
+                                          : QString::fromUtf8(u8"黑方稍优");
+    if (magnitude < 300) return score > 0 ? QString::fromUtf8(u8"红方明显优势")
+                                          : QString::fromUtf8(u8"黑方明显优势");
+    if (magnitude < 600) return score > 0 ? QString::fromUtf8(u8"红方大优")
+                                          : QString::fromUtf8(u8"黑方大优");
+    return score > 0 ? QString::fromUtf8(u8"红方胜势")
+                     : QString::fromUtf8(u8"黑方胜势");
 }
 
 bool PikafishAnalyzer::parseScoreAndPv(const QString &line, int *score, QString *pv)

@@ -31,6 +31,19 @@ int main(int argc, char *argv[])
         return 2;
     }
 
+    // describeScore：定性局面评价映射
+    if (PikafishAnalyzer::describeScore(0) != QString::fromUtf8(u8"均势")
+        || PikafishAnalyzer::describeScore(45) != QString::fromUtf8(u8"红方稍优")
+        || PikafishAnalyzer::describeScore(-45) != QString::fromUtf8(u8"黑方稍优")
+        || PikafishAnalyzer::describeScore(150) != QString::fromUtf8(u8"红方明显优势")
+        || PikafishAnalyzer::describeScore(400) != QString::fromUtf8(u8"红方大优")
+        || PikafishAnalyzer::describeScore(700) != QString::fromUtf8(u8"红方胜势")
+        || PikafishAnalyzer::describeScore(95000) != QString::fromUtf8(u8"红方有杀势")
+        || PikafishAnalyzer::describeScore(-95000) != QString::fromUtf8(u8"黑方有杀势")) {
+        qCritical() << "describeScore returned an unexpected qualitative label";
+        return 2;
+    }
+
     XiangqiGame game;
     if (!game.move(6, 0, 5, 0, 1234) || game.moveHistory().size() != 1) {
         qCritical() << "Move recording failed";

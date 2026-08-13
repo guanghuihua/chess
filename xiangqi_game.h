@@ -46,6 +46,7 @@ public:
     bool loadPosition(const std::string &board, Side sideToMove);
     bool isLegalMove(int fromRow, int fromCol, int toRow, int toCol) const;
     Side sideToMove() const;
+    bool isSideToMoveInCheck() const;
     GameResult result() const;
     std::string boardString() const;
     const std::vector<MoveRecord> &moveHistory() const;

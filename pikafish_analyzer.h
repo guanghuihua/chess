@@ -36,6 +36,12 @@ public:
         QList<int> alternativeScores;
         QStringList alternativeNotations;
         QStringList alternativeVariations;
+        QString evalBeforeText;
+        QString evalAfterText;
+        QString turningPointText;
+        QString captureText;
+        QString checkText;
+        QString materialText;
         XiangqiGame::Side sideToMove = XiangqiGame::Side::Red;
         QString explanation;
         QString boardBefore;
@@ -69,6 +75,7 @@ public:
                                                XiangqiGame::Side side,
                                                const QString &uciMoves);
     static int parseMultipvIndex(const QString &line);
+    static QString describeScore(int score);
 
 signals:
     void analysisReady(const PikafishAnalyzer::AnalysisResult &result);
